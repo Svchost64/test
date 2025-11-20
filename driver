@@ -1,0 +1,430 @@
+#pragma once
+#define WIN32_LEAN_AND_MEAN
+#include <Windows.h>
+#include <winternl.h>
+#include <cstdint>
+#include <string>
+#include <TlHelp32.h>
+#include <fstream>   // Necesario para std::ofstream
+#include <cstdio>    // Para sprintf_s
+
+
+typedef struct _PROCESS_MODULE {
+	uintptr_t BaseAddress;
+	size_t Size;
+}*PPROCESS_MODULE, PROCESS_MODULE;
+
+
+constexpr auto KMODE_SECRET_KEY = 0x1301;
+
+inline uintptr_t virtualaddy = 0;
+
+
+class C_Driver
+{
+	enum class ERequestCode : unsigned int {
+		GetBaseAddress = 696969,
+		ReadVM = 42069,
+		WriteVM = 789694,
+		Allocate = 62869,
+		Protect = 52904,
+		GetExport = 69431,
+		QueryVM = 7129,
+		FreeVirtual = 8592,
+		InitUsermode = 9823,
+		ExecuteShellcodeViaThreadHijack = 12345,
+		GetPEB = 54321,
+		GetCR3 = 3173,
+		ReadPhys = 42070,
+		WritePhys = 789695,
+		BatchRead = 1337,
+		UnloadDriver = 39841,
+	};
+	typedef struct _KMODE_REQUEST {
+		ERequestCode RequestCode; // Request code to identify the operation
+		unsigned int SecretKey; // Secret key for validation
+		void* Buffer; // Pointer to the buffer for data transfer
+	} KMODE_REQUEST, * PKMODE_REQUEST;
+
+	typedef struct _KMODE_GET_BASE_ADDRESS {
+		HANDLE ProcessId; // Process ID to get the base address for
+		void* BaseAddress; // Pointer to the base address of the module
+	} KMODE_GET_BASE_ADDRESS, * PKMODE_GET_BASE_ADDRESS;
+
+	typedef struct _KMODE_READ_VM {
+		HANDLE ProcessId; // Process ID to get the base address for
+		void* Address; // Address to read from
+		unsigned int Size; // Size of the data to read
+		void* Buffer; // Pointer to the buffer to store read data
+	} KMODE_READ_VM, * PKMODE_READ_VM;
+
+	typedef struct _KMODE_WRITE_VM {
+		HANDLE ProcessId; // Process ID to get the base address for
+		void* Address; // Address to write to
+		unsigned int Size; // Size of the data to write
+		void* Buffer; // Pointer to the buffer containing data to write
+	} KMODE_WRITE_VM, * PKMODE_WRITE_VM;
+
+	typedef struct _KMODE_READ_PHYS {
+		HANDLE ProcessId; // Process ID to get the base address for
+		void* Address; // Address to read from
+		unsigned int Size; // Size of the data to read
+		void* Buffer; // Pointer to the buffer to store read data
+		uintptr_t CR3;
+	} KMODE_READ_PHYS, * PKMODE_READ_PHYS;
+
+	typedef struct _KMODE_WRITE_PHYS {
+		HANDLE ProcessId; // Process ID to get the base address for
+		void* Address; // Address to write to
+		unsigned int Size; // Size of the data to write
+		void* Buffer; // Pointer to the buffer containing data to write
+		uintptr_t CR3;
+	} KMODE_WRITE_PHYS, * PKMODE_WRITE_PHYS;
+
+	typedef struct _KMODE_ALLOCATE {
+		HANDLE ProcessId; // Process ID to get the base address for
+		void* Address; // Address to allocate memory at
+		unsigned int Size; // Size of the memory to allocate
+		unsigned long AllocationType; // Type of allocation (e.g., MEM_COMMIT, MEM_RESERVE)
+		unsigned long Protect; // Memory protection flags (e.g., PAGE_READWRITE)
+		void* AllocatedAddress; // Pointer to store the allocated address
+	} KMODE_ALLOCATE, * PKMODE_ALLOCATE;
+
+	typedef struct _KMODE_PROTECT {
+		HANDLE ProcessId; // Process ID to get the base address for
+		void* Address; // Address to change protection for
+		unsigned int Size; // Size of the memory region
+		unsigned long NewProtect; // New protection flags (e.g., PAGE_READONLY)
+		void* Buffer; // Pointer to store the old protection flags
+	} KMODE_PROTECT, * PKMODE_PROTECT;
+
+	typedef struct _KMODE_QUERY_VM {
+		HANDLE ProcessId; // Process ID to get the base address for
+		void* Address; // Address to query
+		void* BaseAddress; // Base address of the memory region
+		unsigned int Size; // Size of the memory region
+		unsigned long Protect; // Memory protection flags
+	} KMODE_QUERY_VM, * PKMODE_QUERY_VM;
+
+	typedef struct _KMODE_FREE_VIRTUAL {
+		HANDLE ProcessId; // Process ID to get the base address for
+		void* Address; // Address to free
+		unsigned int Size; // Size of the memory region to free
+	} KMODE_FREE_VIRTUAL, * PKMODE_FREE_VIRTUAL;
+
+	typedef struct _KMODE_GET_EXPORT {
+		HANDLE ProcessId; // Process ID to get the base address for
+		wchar_t ModuleName[260]; // Name of the module to get the export from
+		void* ExportAddress; // Pointer to store the export address
+		unsigned int Size; // Size of the export
+	} KMODE_GET_EXPORT, * PKMODE_GET_EXPORT;
+
+	typedef struct _KMODE_INIT_USERMODE {
+		bool Attach; // Whether to attach to the process
+		int Response; // Whether to attach to the process
+	} KMODE_INIT_USERMODE, * PKMODE_INIT_USERMODE;
+
+	typedef struct _KMODE_THREAD_HIJACK {
+		HANDLE ProcessId; // Process ID of the thread to hijack
+		void* ShellcodeAddress; // Address of the shellcode to execute
+		void* TrampolineAddress; // Address of the trampoline to restore the thread
+	} KMODE_THREAD_HIJACK, * PKMODE_THREAD_HIJACK;
+
+	typedef struct _KMODE_GET_PROCESS_PEB {
+		HANDLE ProcessId;
+		PPEB Peb;
+	}KMODE_GET_PROCESS_PEB, * PKMODE_GET_PROCESS_PEB;
+
+	typedef struct _KMODE_GET_PROCESS_CR3 {
+		HANDLE ProcessId;
+		uintptr_t CR3;
+		NTSTATUS Success;
+	}KMODE_GET_PROCESS_CR3, * PKMODE_GET_PROCESS_CR3;
+
+	typedef struct _KMODE_BATCH_READ_ENTRY {
+		void* Address; // Address to read from
+		unsigned int Size; // Size of the data to read
+		void* Buffer; // Pointer to the buffer to store read data
+	}KMODE_BATCH_READ_ENTRY, * PKMODE_BATCH_READ_ENTRY;
+
+	typedef struct _KMODE_BATCH_READ {
+		HANDLE ProcessId;
+		size_t Count;
+		PKMODE_BATCH_READ_ENTRY Entries;
+	}KMODE_BATCH_READ, * PKMODE_BATCH_READ;
+
+public:
+	static void Init(HANDLE pid)
+	{
+		Pid = pid;
+		CachedCR3 = 0xD111C;
+
+		LoadLibraryA("user32.dll");
+		*(void**)&Function = GetProcAddress(GetModuleHandleA("win32u.dll"), "NtUserPromotePointer");
+	}
+	static bool InitUsermode()
+	{
+		KMODE_INIT_USERMODE data;
+		KMODE_REQUEST request;
+		request.RequestCode = ERequestCode::InitUsermode;
+		request.SecretKey = KMODE_SECRET_KEY;
+		request.Buffer = &data;
+		Function(&request);
+
+		memcpy(&data, request.Buffer, sizeof(KMODE_INIT_USERMODE));
+		printf_s("Driver attached? %d (Response: %x)\n", data.Attach, data.Response);
+
+		return data.Attach && data.Response == KMODE_SECRET_KEY;
+	}
+	static uint32_t GetProcessByName(const std::string& processName)
+	{
+		uint32_t processId = 0;
+		HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+		PROCESSENTRY32 pe32;
+		pe32.dwSize = sizeof(PROCESSENTRY32);
+		while (Process32Next(snapshot, &pe32))
+		{
+			if (_strcmpi(pe32.szExeFile, processName.c_str()) == 0) {
+				processId = pe32.th32ProcessID;
+				break;
+			}
+		}
+		CloseHandle(snapshot);
+		return processId;
+	}
+	static uintptr_t GetProcessCR3()
+	{
+		KMODE_GET_PROCESS_CR3 data;
+		data.ProcessId = Pid;
+		KMODE_REQUEST request;
+		request.RequestCode = ERequestCode::GetCR3;
+		request.SecretKey = KMODE_SECRET_KEY;
+		request.Buffer = &data;
+
+
+
+		Function(&request);
+		memcpy(&data, request.Buffer, sizeof(KMODE_GET_PROCESS_CR3));
+
+		char buffer[128];
+		sprintf_s(buffer, "GetProcessCR3 Status: %x\n", data.Success);
+
+		std::ofstream cmdlog("cmd.txt", std::ios::app);
+		cmdlog << buffer;
+		cmdlog.close();
+		CachedCR3 = data.CR3;
+		return CachedCR3;
+	}
+
+	static bool is_valid(const uint64_t address)
+	{
+		if (address <= 0x400000 ||
+			address == 0xCCCCCCCCCCCCCCCC ||
+			address > 0x7FFFFFFFFFFFFFFF)
+		{
+			return false;
+		}
+		return true;
+	}
+
+	static PROCESS_MODULE GetModule(const std::string& moduleName)
+	{
+		KMODE_GET_EXPORT data;
+		KMODE_REQUEST request;
+		request.RequestCode = ERequestCode::GetExport;
+		request.SecretKey = KMODE_SECRET_KEY;
+		request.Buffer = &data;
+		data.ProcessId = Pid;
+		std::wstring wstr = std::wstring(moduleName.begin(), moduleName.end());
+		memset(data.ModuleName, 0, sizeof(WCHAR) * 260);
+		wcscpy_s(data.ModuleName, wstr.c_str());
+		Function(&request);
+		memcpy(&data, request.Buffer, sizeof(KMODE_GET_EXPORT));
+
+		PROCESS_MODULE module;
+		module.BaseAddress = reinterpret_cast<uintptr_t>(data.ExportAddress);
+		module.Size = data.Size;
+		return module;
+	}
+
+	static void Memcpy(void* dest, uintptr_t src, size_t size)
+	{
+		KMODE_READ_VM data;
+		data.ProcessId = Pid;
+		data.Address = reinterpret_cast<void*>(src);
+		data.Size = size;
+		data.Buffer = dest;
+		KMODE_REQUEST request;
+		request.RequestCode = ERequestCode::ReadVM;
+		request.SecretKey = KMODE_SECRET_KEY;
+		request.Buffer = &data;
+
+		Function(&request);
+	}
+
+	static PPROCESS_MODULE GetBaseAddress()
+	{
+		KMODE_GET_BASE_ADDRESS data;
+		KMODE_REQUEST request;
+		request.RequestCode = ERequestCode::GetBaseAddress;
+		request.SecretKey = KMODE_SECRET_KEY;
+		request.Buffer = &data;
+		data.ProcessId = Pid;
+		Function(&request);
+		memcpy(&data, request.Buffer, sizeof(KMODE_GET_BASE_ADDRESS));
+		static PROCESS_MODULE module;
+		module.BaseAddress = reinterpret_cast<uintptr_t>(data.BaseAddress);
+		return &module;
+	}
+
+
+	template<typename T>
+	static T Read(uintptr_t address, size_t size = sizeof(T))
+	{
+		T buffer;
+		KMODE_READ_VM data;
+		KMODE_REQUEST request;
+		request.RequestCode = ERequestCode::ReadVM;
+		request.SecretKey = KMODE_SECRET_KEY;
+		request.Buffer = &data;
+		data.ProcessId = Pid;
+		data.Address = reinterpret_cast<void*>(address);
+		data.Size = size;
+		data.Buffer = reinterpret_cast<void*>(&buffer);
+		Function(&request);
+		return buffer;
+	}
+	static std::string ReadString(const std::uint64_t& Address)
+	{
+		std::uint64_t NewAddress = Read<std::uint64_t>(Address);
+		std::unique_ptr<char[]> Buffer(new char[128]);
+		ReadArray(NewAddress, Buffer.get(), 128);
+		return std::string(Buffer.get());
+	}
+	static std::string read_wstr(uintptr_t address)
+	{
+		if (!is_valid(address)) return "";
+
+		wchar_t buffer[1024]{};
+		ReadArray(address, buffer, sizeof(buffer));
+		buffer[1023] = L'\0';
+
+		std::wstring wstr(buffer);
+		for (auto& ch : wstr) {
+			if (ch < 32 || ch > 126) ch = L'?';
+		}
+		return std::string(wstr.begin(), wstr.end());
+	}
+
+
+	static void ReadArray(uintptr_t address, void* buffer, size_t size)
+	{
+		KMODE_READ_VM data;
+		data.ProcessId = Pid;
+		data.Address = reinterpret_cast<void*>(address);
+		data.Size = size;
+		data.Buffer = buffer;
+
+		KMODE_REQUEST request;
+		request.RequestCode = ERequestCode::ReadVM;
+		request.SecretKey = KMODE_SECRET_KEY;
+		request.Buffer = &data;
+		Function(&request);
+	}
+
+	template<typename T>
+	static void Write(uintptr_t address, T value, size_t size = sizeof(T))
+	{
+
+		KMODE_WRITE_VM data;
+		data.ProcessId = Pid;
+		data.Address = reinterpret_cast<void*>(address);
+		data.Size = size;
+		data.Buffer = &value;
+
+		KMODE_REQUEST request;
+		request.RequestCode = ERequestCode::WriteVM;
+		request.SecretKey = KMODE_SECRET_KEY;
+		request.Buffer = &data;
+
+		Function(&request);
+	}
+
+	static PVOID AllocateMemory(size_t size, unsigned long allocationType, unsigned long protect, uintptr_t address = 0) {
+		KMODE_ALLOCATE allocate;
+		allocate.ProcessId = Pid;
+		allocate.Address = reinterpret_cast<PVOID>(address);
+		allocate.Size = size;
+		allocate.AllocationType = allocationType;
+		allocate.Protect = protect;
+		KMODE_REQUEST request;
+		request.RequestCode = ERequestCode::Allocate;
+		request.SecretKey = KMODE_SECRET_KEY;
+		request.Buffer = &allocate;
+
+		Function(&request);
+		return allocate.AllocatedAddress;
+	}
+
+	static unsigned long ProtectMemory(uintptr_t address, size_t size, unsigned long newProtect)
+	{
+		KMODE_PROTECT protect;
+		protect.ProcessId = Pid;
+		protect.Address = reinterpret_cast<PVOID>(address);
+		protect.Size = size;
+		protect.NewProtect = newProtect;
+		KMODE_REQUEST request;
+		request.RequestCode = ERequestCode::Protect;
+		request.SecretKey = KMODE_SECRET_KEY;
+		request.Buffer = &protect;
+		Function(&request);
+		return (unsigned long)protect.Buffer;
+	}
+
+	static void FreeMemory(uintptr_t address, size_t size = 0)
+	{
+		KMODE_FREE_VIRTUAL freeVirtual;
+		freeVirtual.ProcessId = Pid;
+		freeVirtual.Address = reinterpret_cast<PVOID>(address);
+		freeVirtual.Size = size;
+		KMODE_REQUEST request;
+		request.RequestCode = ERequestCode::FreeVirtual;
+		request.SecretKey = KMODE_SECRET_KEY;
+		request.Buffer = &freeVirtual;
+		Function(&request);
+	}
+
+	static void InjectShellcode(HANDLE pid, void* remoteShellcodeAddr, void* remoteTrampolineAddr)
+	{
+		KMODE_THREAD_HIJACK hijack{};
+		hijack.ProcessId = pid;
+		hijack.ShellcodeAddress = remoteShellcodeAddr;
+		hijack.TrampolineAddress = remoteTrampolineAddr;
+
+		KMODE_REQUEST req{};
+		req.RequestCode = ERequestCode::ExecuteShellcodeViaThreadHijack;
+		req.SecretKey = KMODE_SECRET_KEY;
+		req.Buffer = &hijack;
+
+		Function(&req);
+	}
+
+
+	static void UnloadDriver()
+	{
+		KMODE_REQUEST request;
+		request.RequestCode = ERequestCode::UnloadDriver;
+		request.SecretKey = KMODE_SECRET_KEY;
+		request.Buffer = nullptr;
+		Function(&request);
+	}
+	//static void SetCR3(uintptr_t cr3)
+	//{
+	//	CachedCR3 = cr3;
+	//}
+
+private:
+	inline static NTSTATUS(__stdcall* Function)(PVOID) = nullptr;
+	inline static HANDLE Pid = nullptr;
+	inline static uintptr_t CachedCR3 = 0xD111C;
+};
